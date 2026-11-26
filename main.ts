@@ -1,0 +1,80 @@
+// The Self-Checkout Is Judging You - dependency-free entrypoint (Node built-ins only).
+// Usage: node main.ts [--self-test]
+
+import { mkdirSync, writeFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+
+export const ENTRY =
+  "The scale says eight, your receipt says six. I saw the ribeye slide into your coat. I'm not a policeman, but I'm a snitch.";
+
+export const MAX_CHARS = 200;
+export const MAX_BYTES = 200; // final tie-break is by bytes, so cap bytes too
+
+type Rule = { name: string; ok: (s: string) => boolean };
+
+export const RULES: Rule[] = [
+  { name: "not-blank", ok: (s) => s.trim().length > 0 },
+  { name: "max-200-chars", ok: (s) => s.length <= MAX_CHARS },
+  { name: "max-200-bytes", ok: (s) => Buffer.byteLength(s, "utf8") <= MAX_BYTES },
+  { name: "single-line", ok: (s) => !/[\r\n]/.test(s) },
+];
+
+export function validate(entry: string): void {
+  for (const rule of RULES) {
+    if (!rule.ok(entry)) throw new Error(`entry rejected by rule: ${rule.name}`);
+  }
+}
+
+export function writeEntry(dir: string, entry: string): string {
+  validate(entry);
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, "entry.txt");
+  writeFileSync(file, entry); // no trailing newline
+  const back = readFileSync(file);
+  if (!back.equals(Buffer.from(entry, "utf8"))) {
+    throw new Error("round-trip mismatch: bytes read back differ from entry");
+  }
+  return file;
+}
+
+function selfTest(): void {
+  const bad: Array<[string, string]> = [
+    ["", "not-blank"],
+    ["   \t ", "not-blank"],
+    ["x".repeat(MAX_CHARS + 1), "max-200-chars"],
+    ["é".repeat(101), "max-200-bytes"],
+    ["line one\nline two", "single-line"],
+    ["line one\r\nline two", "single-line"],
+  ];
+  for (const [input, rule] of bad) {
+    let msg = "";
+    try {
+      validate(input);
+    } catch (e) {
+      msg = (e as Error).message;
+    }
+    if (!msg.includes(rule)) throw new Error(`self-test: expected rule ${rule}, got "${msg}"`);
+    console.log(`ok  rejected by ${rule}`);
+  }
+  validate("x".repeat(MAX_CHARS));
+  console.log("ok  200-char entry accepted");
+
+  const tmp = mkdtempSync(join(tmpdir(), "selfcheckout-"));
+  try {
+    const file = writeEntry(join(tmp, "output"), ENTRY);
+    if (!readFileSync(file).equals(Buffer.from(ENTRY, "utf8"))) throw new Error("self-test: round-trip differs");
+    console.log("ok  real entry round-trips byte-identical");
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+  console.log("self-test passed");
+}
+
+function main(): void {
+  if (process.argv.includes("--self-test")) return selfTest();
+  const file = writeEntry("output", ENTRY);
+  console.log(`wrote ${file} (${ENTRY.length} chars)`);
+}
+
+main();
